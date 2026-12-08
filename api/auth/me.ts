@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { eq } from "drizzle-orm";
-import { getDb, usersTable } from "../_lib/db";
+import { getDb, usersTable, expirePremium } from "../_lib/db";
 import { verifyToken, extractBearerToken, isAdminEmail } from "../_lib/auth";
 
 function setCors(res: VercelResponse) {
@@ -20,7 +20,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const payload = verifyToken(token);
     const db = getDb();
-    const [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+    let [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+
+    if (user) user = await expirePremium(user);
 
     if (!user) return res.status(404).json({ error: "Usuário não encontrado" });
     if (!user.isActive) return res.status(403).json({ error: "Conta bloqueada" });

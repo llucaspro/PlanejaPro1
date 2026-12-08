@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { motion } from "framer-motion";
-import { signInWithEmailAndPassword } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { BookOpen, Loader2, Mail, Lock, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,19 +22,19 @@ export default function Login() {
     setErro("");
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, email, senha);
-      navigate("/");
-    } catch (err: unknown) {
-      const code = (err as { code?: string }).code;
-      if (code === "auth/user-not-found" || code === "auth/wrong-password" || code === "auth/invalid-credential") {
-        setErro("Email ou senha incorretos.");
-      } else if (code === "auth/too-many-requests") {
-        setErro("Muitas tentativas. Aguarde alguns minutos.");
-      } else if (code === "auth/invalid-email") {
-        setErro("Email inválido.");
-      } else {
-        setErro("Erro ao entrar. Tente novamente.");
+      if (!supabaseConfigured) {
+        setErro("Login não configurado: faltam as variáveis do Supabase.");
+        return;
       }
+      const { error } = await supabase.auth.signInWithPassword({ email, password: senha });
+      if (error) {
+        if (error.code === "invalid_credentials") setErro("Email ou senha incorretos.");
+        else if (error.code === "email_not_confirmed") setErro("Confirme seu email antes de entrar (veja sua caixa de entrada).");
+        else if (error.status === 429) setErro("Muitas tentativas. Aguarde alguns minutos.");
+        else setErro("Erro ao entrar: " + error.message);
+        return;
+      }
+      navigate("/");
     } finally {
       setLoading(false);
     }

@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { motion } from "framer-motion";
-import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { BookOpen, Loader2, Mail, Lock, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +16,7 @@ export default function Cadastro() {
   const [confirmarSenha, setConfirmarSenha] = useState("");
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState("");
+  const [aviso, setAviso] = useState("");
 
   const handleCadastro = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,22 +33,24 @@ export default function Cadastro() {
 
     setLoading(true);
     try {
-      const { user } = await createUserWithEmailAndPassword(auth, email, senha);
-      if (nome.trim()) {
-        await updateProfile(user, { displayName: nome.trim() });
+      if (!supabaseConfigured) {
+        setErro("Cadastro não configurado: faltam as variáveis do Supabase.");
+        return;
       }
-      navigate("/");
-    } catch (err: unknown) {
-      const code = (err as { code?: string }).code;
-      if (code === "auth/email-already-in-use") {
-        setErro("Este email já está cadastrado. Faça login.");
-      } else if (code === "auth/invalid-email") {
-        setErro("Email inválido.");
-      } else if (code === "auth/weak-password") {
-        setErro("Senha muito fraca. Use pelo menos 6 caracteres.");
-      } else {
-        setErro("Erro ao criar conta. Tente novamente.");
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password: senha,
+        options: { data: { name: nome.trim() || null }, emailRedirectTo: window.location.origin },
+      });
+      if (error) {
+        if (error.code === "user_already_exists") setErro("Este email já está cadastrado. Faça login.");
+        else if (error.code === "weak_password") setErro("Senha muito fraca.");
+        else if (error.status === 429) setErro("Muitas tentativas. Aguarde alguns minutos.");
+        else setErro("Erro ao criar conta: " + error.message);
+        return;
       }
+      if (data.session) navigate("/");
+      else setAviso("Enviamos um link de confirmação para o seu email. Confirme e depois faça login.");
     } finally {
       setLoading(false);
     }
@@ -140,6 +142,8 @@ export default function Cadastro() {
                   />
                 </div>
               </div>
+
+              {aviso && <p className="text-sm text-primary bg-primary/10 px-3 py-2 rounded-md">{aviso}</p>}
 
               {erro && (
                 <p className="text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-md">{erro}</p>

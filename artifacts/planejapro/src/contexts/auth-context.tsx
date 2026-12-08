@@ -1,11 +1,10 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import type { ReactNode } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
 
 export interface AppUser {
-  firebaseUid: string;
+  authUid: string;
   id: number;
   email: string;
   name: string | null;
@@ -38,11 +37,11 @@ function clearToken() {
   try { localStorage.removeItem(TOKEN_KEY); } catch {}
 }
 
-async function syncWithBackend(idToken: string): Promise<{ token: string; user: AppUser }> {
+async function syncWithBackend(accessToken: string): Promise<{ token: string; user: AppUser }> {
   const res = await fetch("/api/auth/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idToken }),
+    body: JSON.stringify({ accessToken }),
   });
   if (!res.ok) {
     let msg = "Erro ao conectar com servidor";
@@ -60,10 +59,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const logoutRef = useRef<() => Promise<void>>();
+  const logoutRef = useRef<() => Promise<void>>(undefined);
+  const syncedUid = useRef<string | null>(null);
 
   const logout = useCallback(async () => {
-    await signOut(auth).catch(() => {});
+    await supabase.auth.signOut().catch(() => {});
+    syncedUid.current = null;
     clearToken();
     setUser(null);
     setToken(null);
@@ -96,8 +97,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        syncedUid.current = null;
         clearToken();
         setUser(null);
         setToken(null);
@@ -105,26 +107,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      try {
-        setSyncError(null);
-        const idToken = await firebaseUser.getIdToken(true);
-        const { token: appToken, user: appUser } = await syncWithBackend(idToken);
-        storeToken(appToken);
-        setToken(appToken);
-        setUser({ ...appUser, firebaseUid: firebaseUser.uid });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Erro ao conectar com servidor";
-        setSyncError(msg);
-        toast.error("Falha ao entrar na conta", { description: msg, duration: 8000 });
-        await signOut(auth).catch(() => {});
-        clearToken();
-        setUser(null);
-        setToken(null);
-      } finally {
-        setLoading(false);
-      }
+      // Evita sincronizar de novo a cada renovação de token do Supabase.
+      if (syncedUid.current === session.user.id && getStoredToken()) return;
+      syncedUid.current = session.user.id;
+      setLoading(true);
+
+      // setTimeout: o Supabase não permite chamadas ao auth dentro deste callback.
+      setTimeout(async () => {
+        try {
+          setSyncError(null);
+          const { token: appToken, user: appUser } = await syncWithBackend(session.access_token);
+          storeToken(appToken);
+          setToken(appToken);
+          setUser({ ...appUser, authUid: session.user.id });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Erro ao conectar com servidor";
+          setSyncError(msg);
+          toast.error("Falha ao entrar na conta", { description: msg, duration: 8000 });
+          syncedUid.current = null;
+          await supabase.auth.signOut().catch(() => {});
+          clearToken();
+          setUser(null);
+          setToken(null);
+        } finally {
+          setLoading(false);
+        }
+      }, 0);
     });
-    return unsubscribe;
+    return () => data.subscription.unsubscribe();
   }, []);
 
   // Refresh user data periodically to keep premium/freeGenerations in sync (every 5 min)

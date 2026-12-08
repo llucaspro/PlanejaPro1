@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { eq } from "drizzle-orm";
-import { getDb, usersTable } from "../_lib/db";
-import { verifyFirebaseToken, signToken, isAdminEmail } from "../_lib/auth";
+import { eq, ilike } from "drizzle-orm";
+import { getDb, usersTable, ensureTables, expirePremium } from "../_lib/db";
+import { verifySupabaseToken, signToken, isAdminEmail } from "../_lib/auth";
 
 function setCors(res: VercelResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -14,38 +14,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Método não permitido" });
 
-  const { idToken } = req.body ?? {};
-  if (!idToken || typeof idToken !== "string") {
-    return res.status(400).json({ error: "idToken obrigatório" });
+  const { accessToken } = req.body ?? {};
+  if (!accessToken || typeof accessToken !== "string" || accessToken.length > 8192) {
+    return res.status(400).json({ error: "accessToken obrigatório" });
+  }
+
+  let authUser;
+  try {
+    authUser = await verifySupabaseToken(accessToken);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Falha na autenticação";
+    console.error("[auth/sync] autenticação:", msg);
+    return res.status(401).json({ error: msg });
   }
 
   try {
-    const firebaseUser = await verifyFirebaseToken(idToken);
+    await ensureTables();
     const db = getDb();
 
-    let [user] = await db.select().from(usersTable).where(eq(usersTable.firebaseUid, firebaseUser.uid));
+    let [user] = await db.select().from(usersTable).where(eq(usersTable.authUid, authUser.uid));
+    // Conta criada na época do Firebase: reaproveita pelo email (já confirmado).
+    if (!user) [user] = await db.select().from(usersTable).where(ilike(usersTable.email, authUser.email.replace(/[\\%_]/g, "\\$&")));
 
     if (!user) {
       const [created] = await db.insert(usersTable).values({
-        firebaseUid: firebaseUser.uid,
-        email: firebaseUser.email,
-        name: firebaseUser.name,
-        isActive: true,
-        isPremium: false,
-        freeGenerationsRemaining: 3,
+        authUid: authUser.uid,
+        email: authUser.email,
+        name: authUser.name,
       }).returning();
       user = created;
     } else {
       const [updated] = await db.update(usersTable)
-        .set({
-          email: firebaseUser.email,
-          name: firebaseUser.name ?? user.name,
-          updatedAt: new Date(),
-        })
+        .set({ authUid: authUser.uid, email: authUser.email, name: authUser.name ?? user.name, updatedAt: new Date() })
         .where(eq(usersTable.id, user.id))
         .returning();
       user = updated;
     }
+    user = await expirePremium(user);
 
     if (!user.isActive) {
       return res.status(403).json({ error: "Conta bloqueada. Entre em contato com o suporte." });
@@ -73,7 +78,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       },
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Erro interno";
-    return res.status(401).json({ error: msg });
+    console.error("[auth/sync] banco:", err instanceof Error ? err.message : err, (err as { cause?: unknown })?.cause ?? "");
+    return res.status(500).json({ error: "Erro no banco de dados. Tente novamente em instantes." });
   }
 }
