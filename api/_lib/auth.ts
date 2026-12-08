@@ -1,12 +1,10 @@
 import jwt from "jsonwebtoken";
 
-const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET;
-
-if (!JWT_SECRET) {
-  console.error("[SECURITY] AVISO: JWT_SECRET não está definido. Configure a variável de ambiente JWT_SECRET no Vercel.");
+function getSecret(): string {
+  const secret = process.env.JWT_SECRET || process.env.SESSION_SECRET;
+  if (!secret) throw new Error("JWT_SECRET não configurado");
+  return secret;
 }
-
-const SECRET = JWT_SECRET || "planejapro-secret-change-in-prod";
 
 export interface JwtPayload {
   userId: number;
@@ -18,47 +16,40 @@ export interface JwtPayload {
 }
 
 export function signToken(payload: JwtPayload): string {
-  return jwt.sign(payload, SECRET, { expiresIn: "24h" });
+  return jwt.sign(payload, getSecret(), { expiresIn: "24h" });
 }
 
 export function verifyToken(token: string): JwtPayload {
-  return jwt.verify(token, SECRET) as JwtPayload;
+  return jwt.verify(token, getSecret()) as JwtPayload;
 }
 
 export function getAdminEmails(): string[] {
-  return (process.env.ADMIN_EMAILS || "").split(",").map((e) => e.trim()).filter(Boolean);
+  return (process.env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
 }
 
 export function isAdminEmail(email: string): boolean {
   return getAdminEmails().includes(email.toLowerCase());
 }
 
-export async function verifyFirebaseToken(idToken: string): Promise<{ uid: string; email: string; name: string | null }> {
-  const apiKey = process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY;
-  if (!apiKey) throw new Error("FIREBASE_API_KEY não configurado");
+export async function verifySupabaseToken(accessToken: string): Promise<{ uid: string; email: string; name: string | null }> {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) throw new Error("Supabase não configurado no servidor");
 
-  if (!idToken || typeof idToken !== "string" || idToken.length > 4096) {
-    throw new Error("Token Firebase inválido");
-  }
+  const res = await fetch(`${url.replace(/\/$/, "")}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) throw new Error("Sessão inválida ou expirada");
 
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idToken }),
-    }
-  );
+  const user = await res.json() as {
+    id?: string; email?: string; email_confirmed_at?: string | null;
+    user_metadata?: { name?: string };
+  };
+  if (!user.id || !user.email) throw new Error("Usuário não encontrado");
+  // Obrigatório: contas antigas e admins são reconhecidos pelo email.
+  if (!user.email_confirmed_at) throw new Error("Confirme seu email antes de entrar");
 
-  if (!res.ok) {
-    throw new Error("Token Firebase inválido ou expirado");
-  }
-
-  const data = await res.json() as { users?: Array<{ localId: string; email: string; displayName?: string }> };
-  const user = data.users?.[0];
-  if (!user) throw new Error("Usuário não encontrado");
-
-  return { uid: user.localId, email: user.email, name: user.displayName || null };
+  return { uid: user.id, email: user.email.toLowerCase(), name: user.user_metadata?.name || null };
 }
 
 export function extractBearerToken(authHeader: string | undefined): string | null {

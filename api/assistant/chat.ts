@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { eq } from "drizzle-orm";
-import { getDb, usersTable } from "../_lib/db";
+import { getDb, usersTable, expirePremium } from "../_lib/db";
 import { verifyToken, extractBearerToken } from "../_lib/auth";
 import { generateWithFallback, isOverloadedError2 } from "../_lib/gemini";
 
@@ -42,7 +42,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const db = getDb();
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  let [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  if (user) user = await expirePremium(user);
   if (!user) return res.status(404).json({ error: "Usuário não encontrado" });
   if (!user.isActive) return res.status(403).json({ error: "Conta bloqueada" });
   if (!user.isPremium) return res.status(403).json({ error: "Recurso disponível apenas para usuários Premium." });

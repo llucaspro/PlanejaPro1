@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { eq } from "drizzle-orm";
-import { getDb, usersTable, aiUsageTable } from "../_lib/db";
+import { getDb, usersTable, aiUsageTable, expirePremium } from "../_lib/db";
 import { verifyToken, extractBearerToken } from "../_lib/auth";
 import { generateWithFallback, isOverloadedError2 } from "../_lib/gemini";
 
@@ -43,7 +43,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const db = getDb();
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  let [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  if (user) user = await expirePremium(user);
   if (!user) return res.status(404).json({ error: "Usuário não encontrado" });
   if (!user.isActive) return res.status(403).json({ error: "Conta bloqueada" });
   if (!user.isPremium && user.freeGenerationsRemaining <= 0) {
@@ -119,13 +120,17 @@ IMPORTANTE: gere exatamente ${nAlt} questões de múltipla escolha e ${nDisc} di
 
     const estimatedTokens = Math.round((prompt.length + JSON.stringify(exam).length) / 4);
 
-    if (!user.isPremium) {
-      await db.update(usersTable)
-        .set({ freeGenerationsRemaining: user.freeGenerationsRemaining - 1, updatedAt: new Date() })
-        .where(eq(usersTable.id, user.id));
+    // Falha ao registrar o uso não descarta a prova já gerada.
+    try {
+      if (!user.isPremium) {
+        await db.update(usersTable)
+          .set({ freeGenerationsRemaining: user.freeGenerationsRemaining - 1, updatedAt: new Date() })
+          .where(eq(usersTable.id, user.id));
+      }
+      await db.insert(aiUsageTable).values({ userId: user.id, requestType: "exam_generate", estimatedTokens });
+    } catch (dbErr) {
+      console.error("[exam/generate] Erro ao salvar no banco:", dbErr instanceof Error ? dbErr.message : dbErr);
     }
-
-    await db.insert(aiUsageTable).values({ userId: user.id, requestType: "exam_generate", estimatedTokens });
 
     return res.status(200).json({
       ...exam,

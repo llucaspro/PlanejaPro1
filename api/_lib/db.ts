@@ -8,7 +8,8 @@ import {
 
 export const usersTable = pgTable("users", {
   id: serial("id").primaryKey(),
-  firebaseUid: text("firebase_uid").unique().notNull(),
+  // Coluna antiga mantida para não exigir migração; hoje guarda o ID do Supabase.
+  authUid: text("firebase_uid").unique().notNull(),
   email: text("email").unique().notNull(),
   name: text("name"),
   isActive: boolean("is_active").default(true).notNull(),
@@ -104,4 +105,11 @@ export async function ensureTables(): Promise<void> {
   } catch (err) {
     console.error("[db] ensureTables error:", err instanceof Error ? err.message : err);
   }
+}
+
+// Desliga o Premium quando a data de expiração já passou.
+export async function expirePremium(user: User): Promise<User> {
+  if (!user.isPremium || !user.premiumExpiresAt || user.premiumExpiresAt > new Date()) return user;
+  await getPool().query("UPDATE users SET is_premium = FALSE, updated_at = NOW() WHERE id = $1", [user.id]);
+  return { ...user, isPremium: false };
 }

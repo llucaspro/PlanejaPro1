@@ -1,4 +1,3 @@
-SHA:f379b2cb73c5ed83ed84c2d9f2aafc7644337b2a
 // Rodízio automático de IAs gratuitas
 // Ordem: Gemini → Groq → NVIDIA/DeepSeek → Mistral → OpenRouter
 
@@ -60,6 +59,7 @@ async function callOpenAI(
 ): Promise<string | null> {
   const res = await fetch(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(25_000),
     headers: { 'Content-Type': 'application/json', 'Authorization': authHeader, ...extraHeaders },
     body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false, ...extraBody }),
   });
@@ -89,9 +89,9 @@ async function callOpenAI(
 
 // ─── Gemini ─────────────────────────────────────────────────────
 const GEMINI_MODELS = [
+  ['v1beta', 'gemini-flash-latest'],
+  ['v1beta', 'gemini-flash-lite-latest'],
   ['v1beta', 'gemini-2.5-flash'],
-  ['v1beta', 'gemini-2.5-flash-lite'],
-  ['v1beta', 'gemini-2.0-flash-lite'],
 ] as const;
 
 async function tryGemini(
@@ -112,7 +112,7 @@ async function tryGemini(
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/${ver}/models/${model}:generateContent?key=${key}`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        { method: 'POST', signal: AbortSignal.timeout(25_000), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
       );
       const json = await res.json() as Record<string, unknown>;
       const raw = JSON.stringify(json);
@@ -129,7 +129,7 @@ async function tryGemini(
 }
 
 // ─── Groq ─────────────────────────────────────────────────────────
-const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama3-70b-8192', 'gemma2-9b-it'];
+const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
 
 async function tryGroq(
   prompt: string, config: Record<string, unknown>, sys?: string, hist?: Array<GeminiContent>,
@@ -150,9 +150,9 @@ async function tryGroq(
 // ─── NVIDIA NIM / DeepSeek ─────────────────────────────────────────
 // stream:false is mandatory — NVIDIA defaults to SSE which breaks JSON.parse
 const NVIDIA_MODELS = [
-  'deepseek-ai/deepseek-r1',
+  'openai/gpt-oss-120b',
+  'nvidia/nemotron-3-super-120b-a12b',
   'meta/llama-3.3-70b-instruct',
-  'nvidia/llama-3.1-nemotron-70b-instruct',
 ];
 
 async function tryNvidia(
@@ -197,10 +197,8 @@ async function tryMistral(
 
 // ─── OpenRouter ───────────────────────────────────────────────────
 const OR_MODELS = [
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'qwen/qwen-2.5-72b-instruct:free',
-  'mistralai/mistral-7b-instruct:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'openrouter/free',
 ];
 
 async function tryOpenRouter(

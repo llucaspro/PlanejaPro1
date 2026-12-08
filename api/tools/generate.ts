@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { eq } from "drizzle-orm";
-import { getDb, usersTable, aiUsageTable, ensureTables } from "../_lib/db";
+import { getDb, usersTable, aiUsageTable, ensureTables, expirePremium } from "../_lib/db";
 import { verifyToken, extractBearerToken } from "../_lib/auth";
 import { generateWithFallback, isOverloadedError2 } from "../_lib/gemini";
 
@@ -17,7 +17,7 @@ function parseJson(raw: string): Record<string, unknown> | null {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start !== -1 && end !== -1) raw = raw.slice(start, end + 1);
-  raw = raw.replace(/,\s*([}\]])/g, "");
+  raw = raw.replace(/,\s*([}\]])/g, "$1");
   try { return JSON.parse(raw); } catch { return null; }
 }
 
@@ -272,7 +272,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   await ensureTables();
 
   const db = getDb();
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  let [user] = await db.select().from(usersTable).where(eq(usersTable.id, payload.userId));
+  if (user) user = await expirePremium(user);
   if (!user) return res.status(404).json({ error: "Usuário não encontrado" });
   if (!user.isActive) return res.status(403).json({ error: "Conta bloqueada" });
   if (!user.isPremium && user.freeGenerationsRemaining <= 0) {
